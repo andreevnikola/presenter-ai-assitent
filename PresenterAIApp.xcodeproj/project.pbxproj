@@ -7,12 +7,25 @@
 	objects = {
 
 /* Begin PBXFileReference section */
-		93CFD3FD2E4DFE1C00E27952 /* PresenterAIApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PresenterAIApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		93CFD3FD2E4DFE1C00E27952 /* PresenterAIApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; name = PresenterAIApp.app; path = "/Users/nikola/Documents/Projects/PresenterAIApp/build/Debug-iphoneos/PresenterAIApp.app"; sourceTree = "<absolute>"; };
 /* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		93CFD4392E4E10A800E27952 /* Exceptions for "PresenterAIApp" folder in "PresenterAIApp" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 93CFD3FC2E4DFE1C00E27952 /* PresenterAIApp */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		93CFD3FF2E4DFE1C00E27952 /* PresenterAIApp */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				93CFD4392E4E10A800E27952 /* Exceptions for "PresenterAIApp" folder in "PresenterAIApp" target */,
+			);
 			path = PresenterAIApp;
 			sourceTree = "<group>";
 		};
@@ -33,16 +46,7 @@
 			isa = PBXGroup;
 			children = (
 				93CFD3FF2E4DFE1C00E27952 /* PresenterAIApp */,
-				93CFD3FE2E4DFE1C00E27952 /* Products */,
 			);
-			sourceTree = "<group>";
-		};
-		93CFD3FE2E4DFE1C00E27952 /* Products */ = {
-			isa = PBXGroup;
-			children = (
-				93CFD3FD2E4DFE1C00E27952 /* PresenterAIApp.app */,
-			);
-			name = Products;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -95,7 +99,7 @@
 			mainGroup = 93CFD3F42E4DFE1C00E27952;
 			minimizedProjectReferenceProxies = 1;
 			preferredProjectObjectVersion = 77;
-			productRefGroup = 93CFD3FE2E4DFE1C00E27952 /* Products */;
+			productRefGroup = 93CFD3F42E4DFE1C00E27952;
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
@@ -256,6 +260,7 @@
 				DEVELOPMENT_TEAM = GH2XLB4586;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				"INFOPLIST_FILE[sdk=*]" = PresenterAIApp/Info.plist;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -284,6 +289,7 @@
 				DEVELOPMENT_TEAM = GH2XLB4586;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				"INFOPLIST_FILE[sdk=*]" = PresenterAIApp/Info.plist;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
