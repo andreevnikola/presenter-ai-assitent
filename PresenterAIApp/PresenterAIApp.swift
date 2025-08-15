@@ -10,6 +10,7 @@ struct PresenterAIApp: App {
                 RootView()
                     .environmentObject(store)
             }
+            .environmentObject(store) 
         }
     }
 }
@@ -39,7 +40,7 @@ struct RootView: View {
                 }
                 // Right: transcript screen
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    NavigationLink { LiveTranscriptView() } label: {
+                    NavigationLink { LiveTranscriptView().environmentObject(store) } label: {
                         Image(systemName: "text.bubble")
                     }
                     .accessibilityLabel("Transcript")

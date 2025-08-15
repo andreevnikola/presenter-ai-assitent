@@ -1,0 +1,15 @@
+{
+  "originHash" : "41cd787ae94a1ddbb4a070e37d95a16b3efdddf1926aa516047a63121a003549",
+  "pins" : [
+    {
+      "identity" : "swiftwhisper",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/exPHAT/SwiftWhisper.git",
+      "state" : {
+        "branch" : "fast",
+        "revision" : "deb1cb6a27256c7b01f5d3d2e7dc1dcc330b5d01"
+      }
+    }
+  ],
+  "version" : 3
+}

@@ -10,12 +10,3 @@ func cosineSimilarity(_ a: [Float], _ b: [Float]) -> Float {
     let denom = (sqrt(na) * sqrt(nb))
     return denom > 0 ? dot / denom : 0
 }
-
-@inline(__always)
-func ema(old: Double, new: Double, alpha: Double) -> Double {
-    return alpha * new + (1 - alpha) * old
-}
-
-extension Array {
-    subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
-}

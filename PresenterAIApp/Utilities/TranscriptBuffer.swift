@@ -5,7 +5,7 @@ final class TranscriptBuffer {
 
     private let queue = DispatchQueue(label: "TranscriptBuffer.queue")
     private(set) var text: String = ""
-    var maxChars: Int = 2000
+    var maxChars: Int = 4000
 
     func clear() {
         queue.async {
@@ -21,6 +21,15 @@ final class TranscriptBuffer {
             else { self.text += " " + newText }
             if self.text.count > self.maxChars {
                 self.text = String(self.text.suffix(self.maxChars))
+            }
+            NotificationCenter.default.post(name: .transcriptUpdated, object: nil)
+        }
+    }
+
+    func pushLineBreak() {
+        queue.async {
+            if !self.text.hasSuffix("\n") {
+                self.text += "\n"
             }
             NotificationCenter.default.post(name: .transcriptUpdated, object: nil)
         }

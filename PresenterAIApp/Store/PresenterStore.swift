@@ -8,7 +8,6 @@ final class PresenterStore: ObservableObject {
     @Published var missedFromPrev: [Bullet] = []
     @Published var autoAdvanceEnabled: Bool = true
     @Published var liveTranscript: String = ""
-    @Published var speechReady: Bool = false
     @Published var micRunning: Bool = false
     @Published var lastError: String?
 
@@ -18,7 +17,7 @@ final class PresenterStore: ObservableObject {
     var nextSlide: Slide? { deck.slides[safe: currentIndex + 1] }
 
     // Services
-    private let speech: SpeechManager
+    private let asr: ASREngine
     private let embedder: EmbeddingProvider = SimpleHashingEmbeddingProvider(dim: 384, useBigrams: true)
 
     // Caches/params
@@ -37,46 +36,60 @@ final class PresenterStore: ObservableObject {
 
     init(deck: Deck) {
         self.deck = deck
-        self.speech = SpeechManager(localeIdentifier: deck.language)
+
+        // --- ASR: Whisper on-device (Bulgarian) ---
+        guard let modelURL = WhisperSpeechEngine.findBundledModelURL() else {
+            // Hard fail early so users know to include the model
+            self.asr = DummyASREngine()
+            self.lastError = "Missing Whisper model. Add ggml-base-q5.bin under a blue 'Models' folder."
+            prepareBulletVectors()
+            normalizeIndex()
+            setupBindings()
+            return
+        }
+        let whisper = try WhisperSpeechEngine(modelURL: modelURL)
+        self.asr = whisper
+
+        // Feed transcript buffer from ASR
+        self.asr.onPartial = { text in
+            TranscriptBuffer.shared.push(text: text)
+        }
+        self.asr.onFinal = { _ in
+            TranscriptBuffer.shared.pushLineBreak()
+        }
+        // --- end ASR ---
 
         prepareBulletVectors()
         normalizeIndex()
+        setupBindings()
+    }
 
+    private func setupBindings() {
         NotificationCenter.default.addObserver(forName: .transcriptUpdated, object: nil, queue: .main) { [weak self] _ in
             self?.liveTranscript = TranscriptBuffer.shared.text
         }
 
-        speech.$authorizationStatus
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] status in
-                self?.speechReady = (status == .authorized)
-            }
-            .store(in: &cancellables)
-
-        speech.requestAuthorization()
-
-        // Periodic processing
+        // Periodic processing: score bullets & auto-advance
         Timer.publish(every: 4.0, on: .main, in: .common)
             .autoconnect()
             .sink { [weak self] _ in self?.processWindow() }
             .store(in: &cancellables)
-
-        // Initial hints
-        refreshASRContextHints(restartIfRunning: false)
     }
 
-    deinit { speech.stop() }
+    deinit { asr.stop() }
 
     // MARK: Deck loading
     func load(deck: Deck) {
         self.deck = deck
-        speech.setLocale(deck.language)
         prepareBulletVectors()
         normalizeIndex()
         TranscriptBuffer.shared.clear()
         recentChunkVectors.removeAll()
         missedFromPrev.removeAll()
-        refreshASRContextHints(restartIfRunning: micRunning)
+        // Update language if provided (normalize to "bg")
+        if deck.language.lowercased().hasPrefix("bg") {
+            asr.setLanguage("bg")
+        }
     }
 
     private func normalizeIndex() {
@@ -97,12 +110,8 @@ final class PresenterStore: ObservableObject {
 
     // MARK: Mic control
     func startMic() {
-        guard speechReady || speech.authorizationStatus == .authorized else {
-            speech.requestAuthorization(); return
-        }
         do {
-            let hints = gatherHints()
-            try speech.start(contextHints: hints, onDevicePreferred: false)
+            try asr.start()
             micRunning = true
         } catch {
             lastError = error.localizedDescription
@@ -111,32 +120,8 @@ final class PresenterStore: ObservableObject {
     }
 
     func stopMic() {
-        speech.stop()
+        asr.stop()
         micRunning = false
-    }
-
-    func refreshASRContextHints(restartIfRunning: Bool = true) {
-        guard micRunning || restartIfRunning else { return }
-        speech.stop()
-        do {
-            try speech.start(contextHints: gatherHints(), onDevicePreferred: false)
-            micRunning = true
-        } catch {
-            lastError = error.localizedDescription
-            micRunning = false
-        }
-    }
-
-    private func gatherHints() -> [String] {
-        let cur = currentSlide?.bullets.map { $0.text } ?? []
-        let nxt = nextSlide?.bullets.map { $0.text } ?? []
-        // Deduplicate but keep order; cap length to keep request light
-        var seen = Set<String>(); var out: [String] = []
-        for t in (cur + nxt) where !t.isEmpty && !seen.contains(t) {
-            seen.insert(t); out.append(t)
-            if out.count >= 64 { break }
-        }
-        return out
     }
 
     // MARK: Processing
@@ -235,6 +220,17 @@ final class PresenterStore: ObservableObject {
         missedFromPrev = missed
         currentIndex += 1
         recentChunkVectors.removeAll()
-        refreshASRContextHints(restartIfRunning: micRunning)
     }
+}
+
+/// Minimal stub so PresenterStore still initializes even if no model is found.
+/// We surface an error and keep the UI usable.
+private final class DummyASREngine: ASREngine {
+    var isRunning: Bool = false
+    var onPartial: ((String) -> Void)?
+    var onFinal: ((String) -> Void)?
+    func start() throws { isRunning = true }
+    func stop() { isRunning = false }
+    func setLanguage(_ id: String) {}
+    func setContextHints(_ hints: [String]) {}
 }
