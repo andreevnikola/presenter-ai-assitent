@@ -3,8 +3,11 @@ import AVFoundation
 import SwiftWhisper
 
 /// On-device Whisper ASR tuned for Bulgarian-only output.
-/// Adds: longer context, fallback re-decode when text looks unlikely,
-/// repeat-collapse and punctuation grooming, plus your lexicon corrector.
+/// - Forces bg language each decode
+/// - Dynamic energy-VAD (auto-calibrates to ambient noise)
+/// - Pre-emphasis on input audio for clearer consonants
+/// - Bulgarian mapping + lexicon spell-correction (BGSpellCorrector)
+/// - Hotword support (slide words + recent context)
 final class WhisperSpeechEngine: NSObject, ASREngine {
 
     // MARK: - ASREngine
@@ -14,10 +17,11 @@ final class WhisperSpeechEngine: NSObject, ASREngine {
 
     func setLanguage(_ id: String) {
         let lang = id.lowercased()
-        forcedLanguage = lang.hasPrefix("bg") ? .bulgarian :
-                         (WhisperLanguage(rawValue: lang) ?? .auto)
+        forcedLanguage = lang.hasPrefix("bg") ? .bulgarian : (WhisperLanguage(rawValue: lang) ?? .auto)
     }
-    func setContextHints(_ hints: [String]) { }
+
+    func setContextHints(_ hints: [String]) { corrector?.setHotwords(hints) }
+    func setHotwords(_ words: [String])     { corrector?.setHotwords(words) }
 
     // MARK: - Init
     init(modelURL: URL) {
@@ -26,7 +30,7 @@ final class WhisperSpeechEngine: NSObject, ASREngine {
         super.init()
         applyForcedParams()
         if corrector == nil {
-            print("ℹ️ BGSpellCorrector not loaded (no bg_words.txt) – correction is weaker.")
+            print("ℹ️ BGSpellCorrector not loaded (no bg_words.txt). Output will be less constrained.")
         }
     }
 
@@ -75,7 +79,8 @@ final class WhisperSpeechEngine: NSObject, ASREngine {
         converter = conv
 
         // Reset state
-        vadActive = false; emaDb = -80; vadVoiceCount = 0; vadSilenceCount = 0
+        vadActive = false; emaDb = -80; ambientDb = -80; vadVoiceCount = 0; vadSilenceCount = 0
+        preEmphasisPrev = 0
         ringLock.lock(); ring.removeAll(); ringLock.unlock()
         lastPartialAccumulated = ""; lastFinalAccumulated = ""
 
@@ -96,43 +101,66 @@ final class WhisperSpeechEngine: NSObject, ASREngine {
             }
             if status == .error || err != nil { return }
             guard let ch = outBuf.floatChannelData else { return }
-            let n = Int(outBuf.frameLength); if n <= 0 { return }
 
-            // --- Energy VAD (EMA dB) ---
-            var sum: Float = 0; let p = ch[0]
+            let p = ch[0]
+            let n = Int(outBuf.frameLength)
+
+            // -------- PRE-EMPHASIS (y[n] = x[n] - a*x[n-1]) --------
+            var prev = self.preEmphasisPrev
+            for i in 0..<n {
+                let x = p[i]
+                let y = x - self.preEmphasisAlpha * prev
+                p[i] = y
+                prev = x
+            }
+            self.preEmphasisPrev = prev
+            // --------------------------------------------------------
+
+            // Energy on emphasized signal
+            var sum: Float = 0
             for i in 0..<n { let s = p[i]; sum += s * s }
             let rms = sqrt(sum / Float(max(1, n)))
             let db  = 20.0 * log10(Double(rms) + 1e-12)
             self.emaDb = 0.18 * db + 0.82 * self.emaDb
 
+            // Track ambient when idle (slow EMA). Clamp to sane range.
             if !self.vadActive {
-                if self.emaDb > self.vadStartDb {
+                self.ambientDb = min(-20.0, max(-90.0, 0.05 * db + 0.95 * self.ambientDb))
+            }
+
+            // Dynamic thresholds relative to ambient (with floors)
+            let startThresh = max(self.ambientDb + 12.0, -65.0)  // trigger speech
+            let stopThresh  = max(self.ambientDb + 6.0,  -75.0)  // trigger silence
+
+            // VAD state machine
+            if !self.vadActive {
+                if self.emaDb > startThresh {
                     self.vadVoiceCount += 1
                     if self.vadVoiceCount >= self.vadAttackFrames {
                         self.vadActive = true
                         self.vadSilenceCount = 0
+                        // start of utterance → drop old buffer so we don't decode silence
                         self.ringLock.lock(); self.ring.removeAll(); self.ringLock.unlock()
                         self.lastPartialAccumulated = ""
                     }
                 } else { self.vadVoiceCount = 0 }
             } else {
-                if self.emaDb < self.vadStopDb {
+                if self.emaDb < stopThresh {
                     self.vadSilenceCount += 1
                     if self.vadSilenceCount >= self.vadReleaseFrames {
                         self.vadActive = false
                         self.vadVoiceCount = 0
-                        self.process(emitFinal: true)   // flush
+                        self.process(emitFinal: true)   // flush final on voice end
                     }
                 } else { self.vadSilenceCount = 0 }
             }
 
-            if self.vadActive {
-                self.ringLock.lock()
-                self.ring.append(contentsOf: UnsafeBufferPointer(start: p, count: n))
-                let maxSamples = Int(20 * self.sampleRate)
-                if self.ring.count > maxSamples { self.ring.removeFirst(self.ring.count - maxSamples) }
-                self.ringLock.unlock()
-            }
+            // Always feed ring; we only decode partials while VAD is active.
+            self.ringLock.lock()
+            self.ring.append(contentsOf: UnsafeBufferPointer(start: p, count: n))
+            let maxSamples = Int(20 * self.sampleRate)
+            if self.ring.count > maxSamples { self.ring.removeFirst(self.ring.count - maxSamples) }
+            self.ringLock.unlock()
         }
 
         audioEngine.prepare()
@@ -176,18 +204,21 @@ final class WhisperSpeechEngine: NSObject, ASREngine {
     private let decodeQueue = DispatchQueue(label: "asr.decode.queue", qos: .userInitiated)
     private var isDecoding = false
 
-    // More context for accuracy; still responsive
+    // Audio / decode windows
     private let sampleRate: Double = 16_000
     private let windowSec: Double  = 8.0
     private let overlapSec: Double = 0.8
     private let hopSec: Double     = 1.0
 
+    // Pre-emphasis
+    private var preEmphasisPrev: Float = 0
+    private let preEmphasisAlpha: Float = 0.97
+
     // VAD
     private var vadActive = false
     private var emaDb: Double = -80
-    private let vadStartDb: Double = -46.0
-    private let vadStopDb:  Double = -60.0
-    private let vadAttackFrames = 4
+    private var ambientDb: Double = -80
+    private let vadAttackFrames = 3
     private let vadReleaseFrames = 10
     private var vadVoiceCount = 0
     private var vadSilenceCount = 0
@@ -198,8 +229,8 @@ final class WhisperSpeechEngine: NSObject, ASREngine {
 
     private func applyForcedParams() {
         var p = whisper.params
-        p.language   = forcedLanguage
-        p.translate  = false
+        p.language    = forcedLanguage
+        p.translate   = false
         p.temperature = 0
         whisper.params = p
     }
@@ -236,20 +267,14 @@ final class WhisperSpeechEngine: NSObject, ASREngine {
     }
 
     private func collapseRepeats(_ text: String) -> String {
-        // collapse word × N (N>=2) and duplicate punctuation
         let parts = text.split(separator: " ").map(String.init)
         var out: [String] = []
         var last = ""
-        for t in parts {
-            if t == last { continue } // drop immediate repeats
-            if t.count == 1, let c = t.unicodeScalars.first,
-               allowedPunct.contains(c), t == last { continue }
-            out.append(t); last = t
-        }
+        for t in parts { if t != last { out.append(t); last = t } }
         return out.joined(separator: " ")
     }
 
-    /// Cheap BG-only filter + optional lexicon correction.
+    /// BG-only filter + optional lexicon correction.
     private func filterAndCorrectBulgarian(_ s: String, correct: Bool) -> String {
         let noTags = s.replacingOccurrences(of: #"\[[^\]]+\]"#, with: "", options: .regularExpression)
         let mapped = mapForeignCyrillic(noTags)
@@ -259,14 +284,16 @@ final class WhisperSpeechEngine: NSObject, ASREngine {
         kept.reserveCapacity(parts.count)
 
         var corrected = 0
-        let maxCorrectionsPerSegment = 24
+        let maxCorrectionsPerSegment = 16
 
         for raw in parts {
             let token = String(raw)
             if token.unicodeScalars.allSatisfy({ allowedPunct.contains($0) }) {
                 kept.append(token); continue
             }
+            if token.contains("-") || token.contains("'") { kept.append(token); continue }
             if token.range(of: #"[A-Za-z0-9]"#, options: .regularExpression) != nil { continue }
+
             let ok = token.unicodeScalars.allSatisfy { bgAlphabet.contains($0) || allowedPunct.contains($0) }
             if ok {
                 if correct, let corrector, corrected < maxCorrectionsPerSegment {
@@ -289,8 +316,8 @@ final class WhisperSpeechEngine: NSObject, ASREngine {
     private func cyrillicRatio(in s: String) -> Double {
         let scalars = s.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) }
         guard !scalars.isEmpty else { return 0 }
-        let cyr = scalars.filter { isCyrillicScalar($0) }.count
-        return Double(cyr) / Double(scalars.count)
+        let c = scalars.filter { isCyrillicScalar($0) }.count
+        return Double(c) / Double(scalars.count)
     }
     private func isCyrillicScalar(_ u: Unicode.Scalar) -> Bool {
         switch u.value {
@@ -299,13 +326,12 @@ final class WhisperSpeechEngine: NSObject, ASREngine {
         }
     }
 
-    // Looser gates (we post-filter anyway)
+    // Slightly relaxed vs. previous strict pass so text actually appears again
     private let minCyrRatio = 0.35
     private let minBgLetters = 3
 
-    // OOV rate (needs BGSpellCorrector.isKnown)
     private func oovRate(_ text: String) -> Double {
-        guard let corrector else { return 0.5 } // unknown → encourage fallback occasionally
+        guard let corrector else { return 0.5 }
         let words = text.split(whereSeparator: { !$0.isLetter })
         if words.isEmpty { return 1.0 }
         var oov = 0
@@ -326,7 +352,7 @@ final class WhisperSpeechEngine: NSObject, ASREngine {
 
     private func process(emitFinal: Bool) {
         if isDecoding { return }
-        if !emitFinal && !vadActive { return }
+        if !emitFinal && !vadActive { return }  // only stream partials during speech
         isDecoding = true
 
         let baseWindow = Int(windowSec * sampleRate)
@@ -337,6 +363,7 @@ final class WhisperSpeechEngine: NSObject, ASREngine {
         if take <= 0 { ringLock.unlock(); isDecoding = false; return }
         let start = max(0, take - (baseWindow - overlap))
         let primary = Array(ring[start..<take])
+
         // snapshot for fallback (up to 10s)
         let fbTake = min(ring.count, Int(10.0 * sampleRate))
         let fbStart = max(0, fbTake - (Int(10.0 * sampleRate) - overlap))
@@ -360,13 +387,12 @@ final class WhisperSpeechEngine: NSObject, ASREngine {
                 var chosenScore = score1
 
                 // 2) fallback decode if output looks unlikely
-                if emitFinal, chosen.isEmpty || chosenScore >= 0.45 {
+                if emitFinal, chosen.isEmpty || chosenScore >= 0.40 {
                     let seg2 = try await self.whisper.transcribe(audioFrames: fallbackSlice)
                     var out2 = seg2.map(\.text).joined()
                     out2 = self.filterAndCorrectBulgarian(out2, correct: true)
                     let score2 = self.oovRate(out2)
 
-                    // pick the lower OOV / longer cyrillic text
                     let len1 = out1.unicodeScalars.filter { self.isCyrillicScalar($0) }.count
                     let len2 = out2.unicodeScalars.filter { self.isCyrillicScalar($0) }.count
                     if score2 + (len2 > len1 ? -0.03 : 0.0) < chosenScore {

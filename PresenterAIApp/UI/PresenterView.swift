@@ -4,17 +4,33 @@ struct PresenterView: View {
     @EnvironmentObject var store: PresenterStore
     @State private var showMissed = false
 
+    // MARK: - Hotwords from the current slide
+    private func updateHotwords() {
+        guard let slide = store.currentSlide else { return }
+
+        // title + bullets → words
+        let words: [String] =
+            ([slide.title] + slide.bullets.map(\.text))
+                .flatMap { $0.split(whereSeparator: { $0.isWhitespace }) }
+                .map(String.init)
+
+        // Forward to the speech engine via the store.
+        // (See note below about the one-liner you may need in PresenterStore.)
+        store.setHotwords(words)
+    }
+
     private func loadSampleDeck() {
         do {
             let (deck, url) = try DeckBundleLoader.loadDeck(named: "deck")
-            print("✅ Loaded deck from:", url.path)   // <-- you'll see the exact path
+            print("✅ Loaded deck from:", url.path)
             store.load(deck: deck)
+            // refresh hotwords for the just-loaded deck
+            updateHotwords()
         } catch {
             DeckBundleLoader.debugDumpBundle()
             store.lastError = error.localizedDescription
         }
     }
-
 
     var body: some View {
         ZStack {
@@ -88,11 +104,17 @@ struct PresenterView: View {
                 }
             }
         }
+        .onAppear {
+            if store.hasSlides { updateHotwords() }
+        }
         .onChange(of: store.currentIndex) { _ in
+            // show missed banner
             withAnimation { showMissed = true }
             DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
                 withAnimation { showMissed = false }
             }
+            // refresh slide-specific hotwords
+            updateHotwords()
         }
     }
 }
@@ -177,3 +199,4 @@ struct LiveTranscriptView: View {
             .navigationTitle("Transcript")
     }
 }
+
