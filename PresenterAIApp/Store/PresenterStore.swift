@@ -6,10 +6,7 @@ final class PresenterStore: ObservableObject {
     @Published var currentIndex: Int = 0
     @Published var missedFromPrev: [Bullet] = []
     @Published var autoAdvanceEnabled: Bool = true
-
-    @Published var liveTranscriptBG: String = ""  // Bulgarian (partial+final)
-    @Published var liveTranscriptEN: String = ""  // English (partial+final)
-
+    @Published var liveTranscript: String = ""
     @Published var micRunning: Bool = false
     @Published var lastError: String?
 
@@ -33,70 +30,47 @@ final class PresenterStore: ObservableObject {
 
     private var cancellables = Set<AnyCancellable>()
 
+    // Hotword / hints
+    @Published private(set) var recentContext: [String] = []
+
     init(deck: Deck) {
         self.deck = deck
 
-        if let url = WhisperSpeechEngine.findBundledModelURL() {
-            let w = WhisperSpeechEngine(modelURL: url)
-            self.asr = w
-
-            // BG
-            w.onPartial = { [weak self] text in
-                guard let self else { return }
-                DispatchQueue.main.async {
-                    if self.liveTranscriptBG.isEmpty { self.liveTranscriptBG = text }
-                    else { self.liveTranscriptBG += " " + text }
-                }
-            }
-            w.onFinal = { [weak self] chunk in
-                guard let self else { return }
-                DispatchQueue.main.async {
-                    if self.liveTranscriptBG.isEmpty { self.liveTranscriptBG = chunk }
-                    else { self.liveTranscriptBG += " " + chunk }
-                }
-            }
-            // EN (partials + finals)
-            w.onTranslatedPartial = { [weak self] text in
-                guard let self else { return }
-                DispatchQueue.main.async {
-                    if self.liveTranscriptEN.isEmpty { self.liveTranscriptEN = text }
-                    else { self.liveTranscriptEN += " " + text }
-                }
-            }
-            w.onTranslatedFinal = { [weak self] chunk in
-                guard let self else { return }
-                DispatchQueue.main.async {
-                    if self.liveTranscriptEN.isEmpty { self.liveTranscriptEN = chunk }
-                    else { self.liveTranscriptEN += " " + chunk }
-                }
-            }
+        if let modelURL = WhisperSpeechEngine.findBundledModelURL() {
+            self.asr = WhisperSpeechEngine(modelURL: modelURL)
         } else {
             self.asr = DummyASREngine()
-            self.lastError = "Missing Whisper model. Add a ggml model under a blue ‘Models’ folder."
+            self.lastError = "Missing Whisper model. Add ggml-*.bin and *-encoder.mlmodelc under a blue 'Models' folder."
+        }
+
+        // Build transcript and hints from ASR
+        self.asr.onPartial = { text in
+            TranscriptBuffer.shared.push(text: text)
+        }
+        self.asr.onFinal = { [weak self] chunk in
+            TranscriptBuffer.shared.pushLineBreak()
+            self?.noteFinalChunk(chunk)
         }
 
         prepareBulletVectors()
         normalizeIndex()
         setupBindings()
-    }
-
-    private func setupBindings() {
-        Timer.publish(every: 4.0, on: .main, in: .common)
-            .autoconnect()
-            .sink { [weak self] _ in self?.processWindow() }
-            .store(in: &cancellables)
+        refreshHintsForCurrentSlide()
+        asr.setLanguage("bg")
     }
 
     deinit { asr.stop() }
 
     func load(deck: Deck) {
         self.deck = deck
+        prepareBulletVectors()
         normalizeIndex()
+        TranscriptBuffer.shared.clear()
         recentChunkVectors.removeAll()
         missedFromPrev.removeAll()
-        liveTranscriptBG = ""
-        liveTranscriptEN = ""
-        prepareBulletVectors()
+        recentContext.removeAll()
+        refreshHintsForCurrentSlide()
+        if deck.language.lowercased().hasPrefix("bg") { asr.setLanguage("bg") }
     }
 
     private func normalizeIndex() {
@@ -110,24 +84,56 @@ final class PresenterStore: ObservableObject {
         bulletVectors.removeAll()
         for s in deck.slides {
             for b in s.bullets {
-                let textForVector = b.enText ?? b.text
-                bulletVectors["\(s.id):\(b.id)"] = embedder.embed(textForVector)
+                bulletVectors["\(s.id):\(b.id)"] = embedder.embed(b.text) // BG text
             }
         }
     }
 
+    // MARK: Mic
     func startMic() {
         do { try asr.start(); micRunning = true }
         catch { lastError = error.localizedDescription; micRunning = false }
     }
+    func stopMic() { asr.stop(); micRunning = false }
 
-    func stopMic() {
-        asr.stop()
-        micRunning = false
+    // MARK: Hints from context/slide
+    func noteFinalChunk(_ text: String) {
+        let tokens = text.split(whereSeparator: { !$0.isLetter })
+                         .map { String($0).lowercased() }
+        recentContext = Array((recentContext + tokens).suffix(2))
+        refreshHintsForCurrentSlide()
+    }
+
+    func refreshHintsForCurrentSlide() {
+        guard let slide = currentSlide else { asr.setContextHints([]); return }
+        let slideWords =
+            ([slide.title] + slide.bullets.map(\.text))
+                .flatMap { $0.split(whereSeparator: { $0.isWhitespace }) }
+                .map { String($0).lowercased() }
+        let merged = Array(Set(slideWords + recentContext))
+        asr.setContextHints(merged)
+    }
+
+    // MARK: Bindings / processing
+    private func setupBindings() {
+        NotificationCenter.default.addObserver(forName: .transcriptUpdated, object: nil, queue: .main) { [weak self] _ in
+            self?.liveTranscript = TranscriptBuffer.shared.text
+        }
+
+        Timer.publish(every: 4.0, on: .main, in: .common)
+            .autoconnect()
+            .sink { [weak self] _ in self?.processWindow() }
+            .store(in: &cancellables)
+
+        // When slide changes, refresh hints
+        $currentIndex
+            .removeDuplicates()
+            .sink { [weak self] _ in self?.refreshHintsForCurrentSlide() }
+            .store(in: &cancellables)
     }
 
     private func processWindow() {
-        let text = liveTranscriptEN   // score in EN
+        let text = TranscriptBuffer.shared.text
         guard !text.isEmpty, let slide = currentSlide else { return }
 
         let chunk = recentTail(text: text, maxChars: 480)
@@ -194,9 +200,7 @@ final class PresenterStore: ObservableObject {
     private func topKAvg(_ vec: [Float], slide: Slide, k: Int) -> Float {
         var sims: [Float] = []
         for b in slide.bullets {
-            if let v = bulletVectors["\(slide.id):\(b.id)"] {
-                sims.append(cosine(vec, v))
-            }
+            if let v = bulletVectors["\(slide.id):\(b.id)"] { sims.append(cosine(vec, v)) }
         }
         sims.sort(by: >)
         let cnt = max(1, min(k, sims.count))
@@ -221,6 +225,7 @@ final class PresenterStore: ObservableObject {
     }
 }
 
+// Dummy engine keeps UI usable if no model is present
 private final class DummyASREngine: ASREngine {
     var isRunning: Bool = false
     var onPartial: ((String) -> Void)?

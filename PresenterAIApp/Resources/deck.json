@@ -1,26 +1,31 @@
 {
+  "title": "Примерна презентация",
   "language": "bg",
-  "title": "Тур Оператор — Въведение",
-  "enTitle": "Tour Operator — Introduction",
   "slides": [
     {
-      "id": "s1",
-      "title": "За нас",
-      "enTitle": "About us",
+      "id": "s0",
+      "title": "Въведение",
       "bullets": [
-        { "id": "b1", "text": "Работим в Азия, Африка и Европа", "enText": "We operate in Asia, Africa, and Europe" },
-        { "id": "b2", "text": "Фокус: приключенски турове", "enText": "Focus: adventure tours" },
-        { "id": "b3", "text": "Партньори и местни водачи", "enText": "Partners and local guides" }
+        "Кои сме ние",
+        "Защо сме тук",
+        "Какво ще покрием"
+      ]
+    },
+    {
+      "id": "s1",
+      "title": "Услуги",
+      "bullets": [
+        "Планиране на маршрути",
+        "Партньори в Азия, Африка и Европа",
+        "Поддръжка 24/7"
       ]
     },
     {
       "id": "s2",
-      "title": "Услуги",
-      "enTitle": "Services",
+      "title": "Заключение",
       "bullets": [
-        { "id": "b1", "text": "Персонализирани маршрути", "enText": "Customized itineraries" },
-        { "id": "b2", "text": "Визова помощ и застраховки", "enText": "Visa assistance and insurance" },
-        { "id": "b3", "text": "Поддръжка 24/7", "enText": "24/7 support" }
+        "Въпроси и отговори",
+        "Следващи стъпки"
       ]
     }
   ]

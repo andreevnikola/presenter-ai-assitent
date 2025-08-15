@@ -1,63 +1,54 @@
 import Foundation
 
-enum BulletStatus: String, Codable {
+public struct Deck: Codable, Equatable {
+    public var title: String
+    public var language: String
+    public var slides: [Slide]
+
+    public static let empty = Deck(title: "Untitled", language: "bg", slides: [])
+
+    // Simple sample so PresenterAIApp.swift can compile when it references Deck.sample
+    public static let sample = Deck(
+        title: "Примерна презентация",
+        language: "bg",
+        slides: [
+            Slide(id: "s0", title: "Въведение", bullets: [
+                Bullet(id: "b0", text: "Кои сме ние"),
+                Bullet(id: "b1", text: "Какво ще разгледаме"),
+                Bullet(id: "b2", text: "Очаквани резултати")
+            ]),
+            Slide(id: "s1", title: "Услуги", bullets: [
+                Bullet(id: "b0", text: "Планиране на маршрути"),
+                Bullet(id: "b1", text: "Партньори в Азия, Африка и Европа"),
+                Bullet(id: "b2", text: "Поддръжка 24/7")
+            ]),
+            Slide(id: "s2", title: "Заключение", bullets: [
+                Bullet(id: "b0", text: "Въпроси и отговори"),
+                Bullet(id: "b1", text: "Следващи стъпки")
+            ])
+        ]
+    )
+}
+
+public struct Slide: Codable, Equatable, Identifiable {
+    public var id: String
+    public var title: String
+    public var bullets: [Bullet]
+}
+
+public enum BulletStatus: String, Codable {
     case notYet, partial, covered
 }
 
-struct Deck: Codable {
-    var language: String          // "bg"
-    var title: String             // BG title (not used for scoring)
-    var enTitle: String?          // optional EN title
-    var slides: [Slide]
-}
+public struct Bullet: Codable, Equatable, Identifiable {
+    public var id: String
+    public var text: String
+    public var status: BulletStatus = .notYet
+    public var evidence: Double? = nil
+    public var hits: Int = 0
 
-struct Slide: Codable, Identifiable {
-    var id: String
-    var title: String             // BG
-    var enTitle: String?          // optional EN
-    var bullets: [Bullet]
-}
-
-struct Bullet: Codable, Identifiable {
-    var id: String
-    var text: String              // BG (fallback only)
-    var enText: String?           // EN used for scoring
-
-    // runtime (not in JSON)
-    var evidence: Double?
-    var hits: Int = 0
-    var status: BulletStatus = .notYet
-}
-
-// --- Convenience sample deck (fixes 'Deck.sample' error) ---
-extension Deck {
-    static var sample: Deck {
-        Deck(
-            language: "bg",
-            title: "Демо палуба",
-            enTitle: "Demo deck",
-            slides: [
-                Slide(
-                    id: "s1",
-                    title: "За нас",
-                    enTitle: "About us",
-                    bullets: [
-                        Bullet(id: "b1", text: "Работим в Азия, Африка и Европа", enText: "We operate in Asia, Africa, and Europe"),
-                        Bullet(id: "b2", text: "Фокус: приключенски турове",        enText: "Focus: adventure tours"),
-                        Bullet(id: "b3", text: "Партньори и местни водачи",          enText: "Partners and local guides")
-                    ]
-                ),
-                Slide(
-                    id: "s2",
-                    title: "Услуги",
-                    enTitle: "Services",
-                    bullets: [
-                        Bullet(id: "b1", text: "Персонализирани маршрути", enText: "Customized itineraries"),
-                        Bullet(id: "b2", text: "Визова помощ и застраховки", enText: "Visa assistance and insurance"),
-                        Bullet(id: "b3", text: "Поддръжка 24/7",            enText: "24/7 support")
-                    ]
-                )
-            ]
-        )
+    public init(id: String, text: String) {
+        self.id = id
+        self.text = text
     }
 }

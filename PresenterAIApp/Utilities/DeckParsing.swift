@@ -1,48 +1,65 @@
 import Foundation
 
-// Loose models (what might be in JSON)
-private struct LooseDeck: Codable {
+// Tolerant loader: accepts bullets as strings or objects with "text"/"title".
+// Ignores any previous EN fields; we only keep Bulgarian text.
+
+struct LooseDeck: Decodable {
+    var title: String
     var language: String?
-    var title: String?
-    var enTitle: String?
-    var slides: [LooseSlide]?
+    var slides: [LooseSlide]
 }
 
-private struct LooseSlide: Codable {
+struct LooseSlide: Decodable {
     var id: String?
-    var title: String?
-    var enTitle: String?
-    var bullets: [LooseBullet]?
+    var title: String
+    var bullets: [LooseBulletItem]
 }
 
-private struct LooseBullet: Codable {
+enum LooseBulletItem: Decodable {
+    case text(String)
+    case obj(LooseBullet)
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if let s = try? c.decode(String.self) {
+            self = .text(s)
+            return
+        }
+        let o = try c.decode(LooseBullet.self)
+        self = .obj(o)
+    }
+
+    var textValue: String {
+        switch self {
+        case .text(let s): return s
+        case .obj(let o):  return (o.text ?? o.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+}
+
+struct LooseBullet: Decodable {
     var id: String?
     var text: String?
-    var enText: String?
+    var title: String?
 }
 
 enum DeckParsing {
-    static func parse(data: Data) throws -> Deck {
-        let loose = try JSONDecoder().decode(LooseDeck.self, from: data)
+    static func normalize(_ ld: LooseDeck) -> Deck {
+        let lang = (ld.language?.isEmpty == false) ? ld.language! : "bg"
 
-        let language = loose.language ?? "bg"
-        let title    = loose.title ?? "Untitled"
-        let enTitle  = loose.enTitle
+        var slides: [Slide] = []
+        slides.reserveCapacity(ld.slides.count)
 
-        let slides: [Slide] = (loose.slides ?? []).enumerated().map { idx, s in
-            let sid = s.id ?? "s\(idx+1)"
-            let st  = s.title ?? "Slide \(idx+1)"
-            let set = s.enTitle
-            let bullets: [Bullet] = (s.bullets ?? []).enumerated().map { j, b in
-                Bullet(
-                    id: b.id ?? "b\(j+1)",
-                    text: b.text ?? "",
-                    enText: b.enText
-                )
+        for (i, ls) in ld.slides.enumerated() {
+            let slideId = ls.id ?? "s\(i)"
+            let cleanedBullets: [Bullet] = ls.bullets.enumerated().compactMap { (j, item) in
+                let t = item.textValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !t.isEmpty else { return nil }
+                return Bullet(id: "b\(j)", text: t)
             }
-            return Slide(id: sid, title: st, enTitle: set, bullets: bullets)
+            slides.append(Slide(id: slideId, title: ls.title, bullets: cleanedBullets))
         }
 
-        return Deck(language: language, title: title, enTitle: enTitle, slides: slides)
+        return Deck(title: ld.title, language: lang, slides: slides)
     }
 }
