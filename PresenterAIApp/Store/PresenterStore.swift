@@ -2,26 +2,25 @@ import Foundation
 import Combine
 
 final class PresenterStore: ObservableObject {
-    // MARK: - Published state
     @Published private(set) var deck: Deck
     @Published var currentIndex: Int = 0
     @Published var missedFromPrev: [Bullet] = []
     @Published var autoAdvanceEnabled: Bool = true
-    @Published var liveTranscript: String = ""
+
+    @Published var liveTranscriptBG: String = ""  // Bulgarian (partial+final)
+    @Published var liveTranscriptEN: String = ""  // English (partial+final)
+
     @Published var micRunning: Bool = false
     @Published var lastError: String?
 
-    // MARK: - Safe accessors
     var hasSlides: Bool { !deck.slides.isEmpty }
     var currentSlide: Slide? { deck.slides[safe: currentIndex] }
     var nextSlide: Slide? { deck.slides[safe: currentIndex + 1] }
 
-    // MARK: - Services
     private let asr: ASREngine
     private let embedder: EmbeddingProvider = SimpleHashingEmbeddingProvider(dim: 384, useBigrams: true)
 
-    // MARK: - Scoring caches/params
-    private var bulletVectors: [String: [Float]] = [:] // "slideId:bulletId"
+    private var bulletVectors: [String: [Float]] = [:]
     private let coveredThreshold: Double = 0.72
     private let partialThreshold: Double = 0.55
     private let minHitsForCovered: Int = 2
@@ -34,101 +33,54 @@ final class PresenterStore: ObservableObject {
 
     private var cancellables = Set<AnyCancellable>()
 
-    // Short-lived context (last 1–2 final words) used to boost hotwords
-    @Published private(set) var recentContext: [String] = []
-
-    // MARK: - Init
     init(deck: Deck) {
         self.deck = deck
 
-        // --- ASR: Whisper on-device (Bulgarian) ---
-        if let modelURL = WhisperSpeechEngine.findBundledModelURL() {
-            let whisper = WhisperSpeechEngine(modelURL: modelURL)
-            self.asr = whisper
+        if let url = WhisperSpeechEngine.findBundledModelURL() {
+            let w = WhisperSpeechEngine(modelURL: url)
+            self.asr = w
+
+            // BG
+            w.onPartial = { [weak self] text in
+                guard let self else { return }
+                DispatchQueue.main.async {
+                    if self.liveTranscriptBG.isEmpty { self.liveTranscriptBG = text }
+                    else { self.liveTranscriptBG += " " + text }
+                }
+            }
+            w.onFinal = { [weak self] chunk in
+                guard let self else { return }
+                DispatchQueue.main.async {
+                    if self.liveTranscriptBG.isEmpty { self.liveTranscriptBG = chunk }
+                    else { self.liveTranscriptBG += " " + chunk }
+                }
+            }
+            // EN (partials + finals)
+            w.onTranslatedPartial = { [weak self] text in
+                guard let self else { return }
+                DispatchQueue.main.async {
+                    if self.liveTranscriptEN.isEmpty { self.liveTranscriptEN = text }
+                    else { self.liveTranscriptEN += " " + text }
+                }
+            }
+            w.onTranslatedFinal = { [weak self] chunk in
+                guard let self else { return }
+                DispatchQueue.main.async {
+                    if self.liveTranscriptEN.isEmpty { self.liveTranscriptEN = chunk }
+                    else { self.liveTranscriptEN += " " + chunk }
+                }
+            }
         } else {
-            // Hard fail early so users know to include the model
             self.asr = DummyASREngine()
             self.lastError = "Missing Whisper model. Add a ggml model under a blue ‘Models’ folder."
         }
-
-        // Feed transcript buffer from ASR
-        self.asr.onPartial = { text in
-            TranscriptBuffer.shared.push(text: text)
-        }
-        self.asr.onFinal = { [weak self] chunk in
-            // finalize line in the rolling buffer (your UI already observes it)
-            TranscriptBuffer.shared.pushLineBreak()
-            // use the final chunk to update short-lived context & hotwords
-            self?.noteFinalChunk(chunk)
-        }
-        // --- end ASR ---
 
         prepareBulletVectors()
         normalizeIndex()
         setupBindings()
     }
 
-    // MARK: - Hotwords wiring
-    /// Forwarder so views & store don’t need to know concrete ASR type.
-    func setHotwords(_ words: [String]) {
-        if let w = asr as? WhisperSpeechEngine {
-            w.setHotwords(words)
-        } else {
-            // Fallback path for other engines (uses generic context hints)
-            asr.setContextHints(words)
-        }
-    }
-
-    /// Rebuild hotwords from current slide + the last 1–2 decoded words.
-    func refreshHotwordsForCurrentSlide() {
-        guard let slide = currentSlide else { return }
-            let texts = [slide.title] + slide.bullets.map(\.text)
-
-            // split to words
-            let words = texts
-                .flatMap { $0.split(whereSeparator: { $0.isWhitespace }) }
-                .map(String.init)
-
-            // make bigrams from each original text line (keep order-local)
-            var bigrams: [String] = []
-            for t in texts {
-                let ws = t.split(whereSeparator: { $0.isWhitespace }).map(String.init)
-                if ws.count >= 2 {
-                    for i in 0..<(ws.count - 1) {
-                        bigrams.append(ws[i].lowercased() + " " + ws[i+1].lowercased())
-                    }
-                }
-            }
-
-            // merge slide words + bigrams + last 1–2 context words
-            let merged = Array(Set(words.map { $0.lowercased() } + bigrams + recentContext))
-            setHotwords(merged)
-    }
-
-    /// Keep last 1–2 words and refresh hotwords (slide words + recent context).
-    func noteFinalChunk(_ text: String) {
-        let newTokens = text
-            .split(whereSeparator: { !$0.isLetter })
-            .map { String($0).lowercased() }
-
-        recentContext = Array((recentContext + newTokens).suffix(2))   // keep last 2 words
-        refreshHotwordsForCurrentSlide()
-    }
-
-    /// Adds a final chunk to the visible transcript (if you want manual appends).
-    func appendToTranscript(_ chunk: String) {
-        liveTranscript += (liveTranscript.isEmpty ? "" : " ") + chunk
-    }
-
-    // MARK: - Bindings & lifecycle
     private func setupBindings() {
-        NotificationCenter.default.addObserver(
-            forName: .transcriptUpdated, object: nil, queue: .main
-        ) { [weak self] _ in
-            self?.liveTranscript = TranscriptBuffer.shared.text
-        }
-
-        // Periodic processing: score bullets & auto-advance
         Timer.publish(every: 4.0, on: .main, in: .common)
             .autoconnect()
             .sink { [weak self] _ in self?.processWindow() }
@@ -137,22 +89,14 @@ final class PresenterStore: ObservableObject {
 
     deinit { asr.stop() }
 
-    // MARK: - Deck loading
     func load(deck: Deck) {
         self.deck = deck
-        prepareBulletVectors()
         normalizeIndex()
-        TranscriptBuffer.shared.clear()
         recentChunkVectors.removeAll()
         missedFromPrev.removeAll()
-
-        // Update language if provided (normalize to "bg")
-        if deck.language.lowercased().hasPrefix("bg") {
-            asr.setLanguage("bg")
-        }
-
-        // Refresh slide-specific hotwords on new deck
-        refreshHotwordsForCurrentSlide()
+        liveTranscriptBG = ""
+        liveTranscriptEN = ""
+        prepareBulletVectors()
     }
 
     private func normalizeIndex() {
@@ -166,20 +110,15 @@ final class PresenterStore: ObservableObject {
         bulletVectors.removeAll()
         for s in deck.slides {
             for b in s.bullets {
-                bulletVectors["\(s.id):\(b.id)"] = embedder.embed(b.text)
+                let textForVector = b.enText ?? b.text
+                bulletVectors["\(s.id):\(b.id)"] = embedder.embed(textForVector)
             }
         }
     }
 
-    // MARK: - Mic control
     func startMic() {
-        do {
-            try asr.start()
-            micRunning = true
-        } catch {
-            lastError = error.localizedDescription
-            micRunning = false
-        }
+        do { try asr.start(); micRunning = true }
+        catch { lastError = error.localizedDescription; micRunning = false }
     }
 
     func stopMic() {
@@ -187,9 +126,8 @@ final class PresenterStore: ObservableObject {
         micRunning = false
     }
 
-    // MARK: - Processing
     private func processWindow() {
-        let text = TranscriptBuffer.shared.text
+        let text = liveTranscriptEN   // score in EN
         guard !text.isEmpty, let slide = currentSlide else { return }
 
         let chunk = recentTail(text: text, maxChars: 480)
@@ -198,7 +136,6 @@ final class PresenterStore: ObservableObject {
         recentChunkVectors.append(chunkVec)
         if recentChunkVectors.count > 12 { recentChunkVectors.removeFirst() }
 
-        // Score bullets
         for (i, b) in slide.bullets.enumerated() {
             if let v = bulletVectors["\(slide.id):\(b.id)"] {
                 let sim = Double(cosine(chunkVec, v))
@@ -207,7 +144,6 @@ final class PresenterStore: ObservableObject {
             }
         }
 
-        // Auto-advance
         if autoAdvanceEnabled, shouldAdvance(using: chunkVec) {
             let missed = (currentSlide?.bullets ?? []).filter { $0.status != .covered }
             advance(missed: missed)
@@ -271,7 +207,6 @@ final class PresenterStore: ObservableObject {
         text.count <= maxChars ? text : String(text.suffix(maxChars))
     }
 
-    // MARK: - Slide nav
     func manualAdvance() {
         guard let slide = currentSlide else { return }
         let missed = slide.bullets.filter { $0.status != .covered }
@@ -283,12 +218,9 @@ final class PresenterStore: ObservableObject {
         missedFromPrev = missed
         currentIndex += 1
         recentChunkVectors.removeAll()
-        // refresh hotwords for the new slide
-        refreshHotwordsForCurrentSlide()
     }
 }
 
-/// Minimal stub so PresenterStore still initializes even if no model is found.
 private final class DummyASREngine: ASREngine {
     var isRunning: Bool = false
     var onPartial: ((String) -> Void)?

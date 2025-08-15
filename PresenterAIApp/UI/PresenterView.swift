@@ -1,31 +1,16 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct PresenterView: View {
     @EnvironmentObject var store: PresenterStore
     @State private var showMissed = false
-
-    // MARK: - Hotwords from the current slide
-    private func updateHotwords() {
-        guard let slide = store.currentSlide else { return }
-
-        // title + bullets → words
-        let words: [String] =
-            ([slide.title] + slide.bullets.map(\.text))
-                .flatMap { $0.split(whereSeparator: { $0.isWhitespace }) }
-                .map(String.init)
-
-        // Forward to the speech engine via the store.
-        // (See note below about the one-liner you may need in PresenterStore.)
-        store.setHotwords(words)
-    }
+    @State private var showingImporter = false
 
     private func loadSampleDeck() {
         do {
             let (deck, url) = try DeckBundleLoader.loadDeck(named: "deck")
             print("✅ Loaded deck from:", url.path)
             store.load(deck: deck)
-            // refresh hotwords for the just-loaded deck
-            updateHotwords()
         } catch {
             DeckBundleLoader.debugDumpBundle()
             store.lastError = error.localizedDescription
@@ -40,12 +25,16 @@ struct PresenterView: View {
 
             if !store.hasSlides {
                 VStack(spacing: 12) {
-                    Text("No deck loaded").font(.title2).bold()
-                    Text("Tap the document icon (top-left) to import a deck.json")
-                        .font(.footnote).foregroundStyle(.secondary)
-                    Button("Load sample deck") { loadSampleDeck() }
+                    Text("Няма зареден дек")
+                        .font(.title2).bold()
+                    Text("Натисни иконата с документ (горе вляво), за да импортираш deck.json")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    Button("Зареди примерен дек") { loadSampleDeck() }
                         .buttonStyle(.borderedProminent)
-                }.padding()
+                }
+                .padding()
             } else {
                 VStack(spacing: 14) {
                     if !store.missedFromPrev.isEmpty && showMissed {
@@ -75,7 +64,8 @@ struct PresenterView: View {
                                 ForEach(store.currentSlide?.bullets ?? []) { b in
                                     BulletRow(bullet: b)
                                 }
-                            }.padding(.vertical, 4)
+                            }
+                            .padding(.vertical, 4)
                         }
                     }
                     .padding(18)
@@ -86,38 +76,78 @@ struct PresenterView: View {
 
                     HStack(spacing: 12) {
                         Button(action: { if store.currentIndex > 0 { store.currentIndex -= 1 } }) {
-                            Label("Prev", systemImage: "chevron.left")
+                            Label("Назад", systemImage: "chevron.left")
                         }
                         .buttonStyle(.bordered)
 
                         Spacer()
 
                         Button(action: { store.manualAdvance() }) {
-                            Label("Next", systemImage: "chevron.right")
+                            Label("Напред", systemImage: "chevron.right")
                         }
                         .buttonStyle(.borderedProminent)
                     }
                     .padding(.horizontal)
 
-                    TranscriptStrip(text: store.liveTranscript)
+                    DualTranscriptStrip(bgText: store.liveTranscriptBG,
+                                        enText: store.liveTranscriptEN)
                         .padding(.horizontal)
                 }
             }
         }
-        .onAppear {
-            if store.hasSlides { updateHotwords() }
-        }
-        .onChange(of: store.currentIndex) { _ in
-            // show missed banner
+        .onChange(of: store.currentIndex) { _, _ in
             withAnimation { showMissed = true }
             DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
                 withAnimation { showMissed = false }
             }
-            // refresh slide-specific hotwords
-            updateHotwords()
         }
+        .toolbar {
+            ToolbarItem(placement: .navigationBarLeading) {
+                Button { showingImporter = true } label: { Image(systemName: "doc") }
+                    .accessibilityLabel("Импортиране на дек")
+            }
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    store.micRunning ? store.stopMic() : store.startMic()
+                } label: {
+                    Image(systemName: store.micRunning ? "mic.fill" : "mic")
+                }
+                .accessibilityLabel(store.micRunning ? "Спри микрофона" : "Стартирай микрофона")
+            }
+        }
+        .fileImporter(
+            isPresented: $showingImporter,
+            allowedContentTypes: [UTType.json],
+            allowsMultipleSelection: false
+        ) { result in
+            if case let .success(urls) = result, let url = urls.first {
+                do {
+                    let data = try Data(contentsOf: url)
+                    if let strict = try? JSONDecoder().decode(Deck.self, from: data) {
+                        store.load(deck: strict)
+                    } else {
+                        store.lastError = "Import expects strict Deck schema."
+                    }
+                } catch {
+                    store.lastError = "Import failed: \(error.localizedDescription)"
+                }
+            }
+        }
+        .alert(item: Binding(
+            get: { store.lastError.map { LocalErr(id: UUID(), message: $0) } },
+            set: { _ in store.lastError = nil })
+        ) { local in
+            Alert(title: Text("Грешка"),
+                  message: Text(local.message),
+                  dismissButton: .default(Text("OK")))
+        }
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
+
+// helpers
+
+private struct LocalErr: Identifiable { let id: UUID; let message: String }
 
 private struct BulletRow: View {
     let bullet: Bullet
@@ -125,7 +155,7 @@ private struct BulletRow: View {
         HStack(alignment: .top, spacing: 10) {
             StatusDot(status: bullet.status)
             VStack(alignment: .leading, spacing: 4) {
-                Text(bullet.text)
+                Text(bullet.text) // BG display text
                     .font(.title3)
                     .strikethrough(bullet.status == .covered, color: .secondary)
                 if let e = bullet.evidence {
@@ -175,14 +205,24 @@ private struct MissedBanner: View {
     }
 }
 
-struct TranscriptStrip: View {
-    let text: String
+private struct DualTranscriptStrip: View {
+    let bgText: String
+    let enText: String
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Live transcript").font(.caption).foregroundStyle(.secondary)
-            ScrollView(.horizontal, showsIndicators: false) {
-                Text(text.isEmpty ? "(waiting for speech…)" : text)
-                    .font(.footnote).padding(.vertical, 4)
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Разпознато (BG)").font(.caption).foregroundStyle(.secondary)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    Text(bgText.isEmpty ? "(очакване…)" : bgText)
+                        .font(.footnote).padding(.vertical, 4)
+                }
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Translation (EN)").font(.caption).foregroundStyle(.secondary)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    Text(enText.isEmpty ? "(waiting for final…)" : enText)
+                        .font(.footnote).padding(.vertical, 4)
+                }
             }
         }
         .padding(12)
@@ -191,12 +231,3 @@ struct TranscriptStrip: View {
         .shadow(color: .black.opacity(0.05), radius: 6, y: 3)
     }
 }
-
-struct LiveTranscriptView: View {
-    @EnvironmentObject var store: PresenterStore
-    var body: some View {
-        ScrollView { Text(store.liveTranscript).padding() }
-            .navigationTitle("Transcript")
-    }
-}
-

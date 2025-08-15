@@ -10,7 +10,6 @@ struct PresenterAIApp: App {
                 RootView()
                     .environmentObject(store)
             }
-            .environmentObject(store) 
         }
     }
 }
@@ -21,31 +20,6 @@ struct RootView: View {
 
     var body: some View {
         PresenterView()
-            .toolbar {
-                // Left: load JSON deck
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button { showingLoader = true } label: {
-                        Image(systemName: "doc.badge.plus")
-                    }
-                    .accessibilityLabel("Load Deck")
-                }
-                // Right: mic toggle
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button {
-                        store.micRunning ? store.stopMic() : store.startMic()
-                    } label: {
-                        Image(systemName: store.micRunning ? "mic.fill" : "mic.slash")
-                    }
-                    .accessibilityLabel("Toggle Microphone")
-                }
-                // Right: transcript screen
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    NavigationLink { LiveTranscriptView().environmentObject(store) } label: {
-                        Image(systemName: "text.bubble")
-                    }
-                    .accessibilityLabel("Transcript")
-                }
-            }
             .sheet(isPresented: $showingLoader) {
                 DeckLoaderView { deck in store.load(deck: deck) }
             }
