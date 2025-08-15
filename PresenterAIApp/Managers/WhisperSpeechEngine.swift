@@ -5,18 +5,18 @@ import SwiftWhisper
 
 final class WhisperSpeechEngine: NSObject, ASREngine, @unchecked Sendable {
 
-    // MARK: ASREngine
+    // MARK: - ASREngine
     var isRunning: Bool { running }
     var onPartial: ((String) -> Void)?
     var onFinal:   ((String) -> Void)?
 
-    func setLanguage(_ id: String) { /* fixed to BG */ }
+    func setLanguage(_ id: String) { /* locked to BG */ }
 
     func setContextHints(_ hints: [String]) {
         contextHints = Set(hints.map { $0.lowercased() }.filter { !$0.isEmpty })
     }
 
-    // MARK: Stored
+    // MARK: - Stored
     private let modelURL: URL
     private var whisper: Whisper
     private var corrector = BGWordCorrector.loadFromBundle()
@@ -29,10 +29,11 @@ final class WhisperSpeechEngine: NSObject, ASREngine, @unchecked Sendable {
         applyParamsForBulgarian()
     }
 
-    // MARK: Start/Stop
+    // MARK: - Start / Stop
     func start() throws {
         guard !running else { return }
 
+        // Permissions (iOS 16/17)
         if #available(iOS 17.0, *) {
             let perm = AVAudioApplication.shared.recordPermission
             switch perm {
@@ -61,6 +62,7 @@ final class WhisperSpeechEngine: NSObject, ASREngine, @unchecked Sendable {
             }
         }
 
+        // Session
         let session = AVAudioSession.sharedInstance()
         #if targetEnvironment(simulator)
         let mode: AVAudioSession.Mode = .measurement
@@ -75,7 +77,6 @@ final class WhisperSpeechEngine: NSObject, ASREngine, @unchecked Sendable {
             try session.setCategory(.playAndRecord, mode: .measurement,
                                     options: [.duckOthers, .allowBluetooth, .defaultToSpeaker])
         }
-
         _ = try? session.setPreferredSampleRate(sampleRate)
         _ = try? session.setPreferredIOBufferDuration(0.01)
         _ = try? session.setPreferredInputNumberOfChannels(1)
@@ -96,9 +97,22 @@ final class WhisperSpeechEngine: NSObject, ASREngine, @unchecked Sendable {
 
         resetState()
 
+        // --- Warm-up: skip all work for the first N seconds ---
+        warmupActive = true
+        warmupUntil  = CACurrentMediaTime() + warmupSec
+        // ------------------------------------------------------
+
         input.removeTap(onBus: 0)
         input.installTap(onBus: 0, bufferSize: 2048, format: inFormat) { [weak self] buffer, _ in
-            guard let self, let converter = self.converter else { return }
+            guard let self else { return }
+
+            // Skip everything while warming up (no CPU load)
+            if self.warmupActive {
+                if CACurrentMediaTime() >= self.warmupUntil { self.warmupActive = false }
+                return
+            }
+
+            guard let converter = self.converter else { return }
 
             var err: NSError?
             let inSR = buffer.format.sampleRate; if inSR <= 0 { return }
@@ -137,7 +151,7 @@ final class WhisperSpeechEngine: NSObject, ASREngine, @unchecked Sendable {
                 for i in 0..<n { p[i] = max(-1, min(1, p[i] * g)) }
             }
 
-            // VAD
+            // VAD (adaptive thresholds)
             var eSum: Float = 0
             for i in 0..<n { let s = p[i]; eSum += s * s }
             let rms2 = sqrt(eSum / Float(max(1, n)))
@@ -156,19 +170,28 @@ final class WhisperSpeechEngine: NSObject, ASREngine, @unchecked Sendable {
                     if self.vadVoiceCount >= self.vadAttackFrames {
                         self.vadActive = true
                         self.vadSilenceCount = 0
+                        self.vadStartAt = CACurrentMediaTime()   // for early-partial mute
+                        self.finalSentThisUtterance = false
                         self.ringLock.lock(); self.ring.removeAll(); self.ringLock.unlock()
                         self.lastPartialBG = ""
                     }
-                } else { self.vadVoiceCount = 0 }
+                } else {
+                    self.vadVoiceCount = 0
+                }
             } else {
                 if self.emaDb < stopThresh {
                     self.vadSilenceCount += 1
                     if self.vadSilenceCount >= self.vadReleaseFrames {
                         self.vadActive = false
                         self.vadVoiceCount = 0
-                        self.process(emitFinal: true)
+                        if !self.finalSentThisUtterance {
+                            self.finalSentThisUtterance = true
+                            self.process(emitFinal: true)          // exactly once per utterance
+                        }
                     }
-                } else { self.vadSilenceCount = 0 }
+                } else {
+                    self.vadSilenceCount = 0
+                }
             }
 
             // Feed ring
@@ -199,9 +222,10 @@ final class WhisperSpeechEngine: NSObject, ASREngine, @unchecked Sendable {
         running = false
         ringLock.lock(); ring.removeAll(); ringLock.unlock()
         isDecoding = false
+        warmupActive = false
     }
 
-    // MARK: Private
+    // MARK: - Private
 
     private let audioEngine = AVAudioEngine()
     private var converter: AVAudioConverter?
@@ -214,17 +238,17 @@ final class WhisperSpeechEngine: NSObject, ASREngine, @unchecked Sendable {
     private let decodeQueue = DispatchQueue(label: "asr.decode.queue", qos: .userInitiated)
     private var isDecoding = false
 
-    // windows
+    // decode windows — a bit smaller to reduce repeats
     private let sampleRate: Double = 16_000
-    private let windowSec: Double  = 8.0     // use a bit more context for better accuracy
-    private let overlapSec: Double = 0.8
-    private let hopSec: Double     = 0.8
+    private let windowSec: Double  = 6.0
+    private let overlapSec: Double = 0.6
+    private let hopSec: Double     = 0.6
 
     // pre-emphasis
     private var preEmphasisPrev: Float = 0
     private let preEmphasisAlpha: Float = 0.95
 
-    // VAD
+    // VAD + early-partial gating
     private var vadActive = false
     private var emaDb: Double = -80
     private var ambientDb: Double = -80
@@ -232,6 +256,17 @@ final class WhisperSpeechEngine: NSObject, ASREngine, @unchecked Sendable {
     private let vadReleaseFrames = 8
     private var vadVoiceCount = 0
     private var vadSilenceCount = 0
+    private var vadStartAt: CFTimeInterval = 0
+    private var finalSentThisUtterance = false
+
+    private let partialMuteAtStartSec: Double = 1.0
+    private let minPartialChars: Int = 8
+    private let minCyrRatio: Double = 0.60
+
+    // Warm-up (mic start)
+    private var warmupActive = false
+    private var warmupUntil: CFTimeInterval = 0
+    private let warmupSec: Double = 2.0    // ⬅️ longer cooldown
 
     // deduper
     private var lastPartialBG = ""
@@ -243,6 +278,7 @@ final class WhisperSpeechEngine: NSObject, ASREngine, @unchecked Sendable {
         preEmphasisPrev = 0
         ringLock.lock(); ring.removeAll(); ringLock.unlock()
         lastPartialBG = ""; lastFinalBG = ""
+        finalSentThisUtterance = false
     }
 
     private func applyParamsForBulgarian() {
@@ -253,8 +289,14 @@ final class WhisperSpeechEngine: NSObject, ASREngine, @unchecked Sendable {
         whisper.params = p
     }
 
+    private func cyrillicRatio(_ s: String) -> Double {
+        let scalars = s.unicodeScalars.filter { !$0.properties.isWhitespace }
+        guard !scalars.isEmpty else { return 0 }
+        let cyr = scalars.filter { ("А"..."я").contains(Character($0)) }
+        return Double(cyr.count) / Double(scalars.count)
+    }
+
     private func postProcessBG(_ raw: String) -> String {
-        // normalize spaces + basic cleanup
         var s = raw.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
         s = s.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty else { return s }
@@ -266,7 +308,6 @@ final class WhisperSpeechEngine: NSObject, ASREngine, @unchecked Sendable {
             let clean = t.trimmingCharacters(in: .punctuationCharacters)
             if clean.isEmpty { out.append(t); continue }
             let fixed = corrector.correct(token: clean, hints: contextHints)
-            // put back punctuation if any
             if t.hasSuffix(".") || t.hasSuffix(",") || t.hasSuffix("!") || t.hasSuffix("?") {
                 out.append(fixed + String(t.last!))
             } else {
@@ -297,6 +338,13 @@ final class WhisperSpeechEngine: NSObject, ASREngine, @unchecked Sendable {
         return primary
     }
 
+    private func trimRingToTail(_ sec: Double) {
+        ringLock.lock()
+        let keep = Int(sec * sampleRate)
+        if ring.count > keep { ring = Array(ring.suffix(keep)) }
+        ringLock.unlock()
+    }
+
     private func process(emitFinal: Bool) {
         if isDecoding { return }
         if !emitFinal && !vadActive { return }
@@ -314,10 +362,10 @@ final class WhisperSpeechEngine: NSObject, ASREngine, @unchecked Sendable {
                 guard !textBG.isEmpty else { return }
 
                 if emitFinal {
-                    let deltaBG = self.lastFinalBG.isEmpty ? textBG : self.suffixDelta(old: self.lastFinalBG, new: textBG)
-                    if !deltaBG.isEmpty {
-                        self.lastFinalBG += deltaBG
-                        DispatchQueue.main.async { self.onFinal?(deltaBG) }
+                    // Emit whole final once
+                    if self.lastFinalBG != textBG {
+                        self.lastFinalBG = textBG
+                        DispatchQueue.main.async { self.onFinal?(textBG) }
                     }
                     self.decodeQueue.async { [weak self] in
                         guard let self else { return }
@@ -325,22 +373,32 @@ final class WhisperSpeechEngine: NSObject, ASREngine, @unchecked Sendable {
                     }
                     self.lastPartialBG = ""
                 } else {
+                    // Early-partial gates
+                    let now = CACurrentMediaTime()
+                    if now - self.vadStartAt < self.partialMuteAtStartSec { return }
+                    guard textBG.count >= self.minPartialChars else { return }
+                    guard self.cyrillicRatio(textBG) >= self.minCyrRatio else { return }
+
                     if self.lastPartialBG.isEmpty {
                         self.lastPartialBG = textBG
                         DispatchQueue.main.async { self.onPartial?(textBG) }
+                        self.trimRingToTail(3.0) // don’t keep old audio → fewer repeats
                     } else {
                         let d = self.suffixDelta(old: self.lastPartialBG, new: textBG)
                         if !d.isEmpty {
                             self.lastPartialBG = textBG
                             DispatchQueue.main.async { self.onPartial?(d) }
+                            if d.count >= 12 { self.trimRingToTail(3.0) }
                         }
                     }
                 }
-            } catch { /* ignore */ }
+            } catch {
+                // ignore; next tick will try again
+            }
         }
     }
 
-    // MARK: Model loader / finder
+    // MARK: - Model loader / finder
     private static func loadModel(at url: URL) -> Whisper {
         let fm = FileManager.default
         if let attrs = try? fm.attributesOfItem(atPath: url.path),
@@ -351,7 +409,7 @@ final class WhisperSpeechEngine: NSObject, ASREngine, @unchecked Sendable {
         let exists = (try? encURL.checkResourceIsReachable()) ?? false
         if exists { print("✅ Found Core ML encoder at:", encURL.path) }
         let dir = url.deletingLastPathComponent()
-        _ = fm.changeCurrentDirectoryPath(dir.path) // lets the C loader find files by name
+        _ = fm.changeCurrentDirectoryPath(dir.path) // allows C loader to find the file by name
         return Whisper(fromFileURL: url)
     }
 

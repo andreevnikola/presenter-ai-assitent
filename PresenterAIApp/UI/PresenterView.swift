@@ -13,6 +13,22 @@ struct PresenterView: View {
         ZStack {
             backgroundLayer
             content
+
+            // Overlay: dictation warm-up
+            if store.warmingUp {
+                VStack(spacing: 10) {
+                    ProgressView()
+                    Text("Подготовка за диктовка…")
+                        .font(.headline)
+                    Text("Моля, изчакайте една секунда преди да говорите.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(18)
+                .background(.ultraThinMaterial)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .shadow(radius: 10, y: 4)
+            }
         }
         .navigationTitle(store.deck.title.isEmpty ? "Презентация" : store.deck.title)
         .navigationBarTitleDisplayMode(.inline)
@@ -115,7 +131,6 @@ struct PresenterView: View {
         switch result {
         case .failure(let err):
             store.lastError = err.localizedDescription
-
         case .success(let urls):
             guard let url = urls.first else { return }
             importDeck(from: url)
@@ -129,7 +144,6 @@ struct PresenterView: View {
 
         do {
             let data = try Data(contentsOf: url)
-            // tolerant decode -> normalize Bulgarian-only deck
             let ld = try JSONDecoder().decode(LooseDeck.self, from: data)
             let deck = DeckParsing.normalize(ld)
             store.load(deck: deck)
@@ -210,9 +224,7 @@ private struct ControlsRow: View {
 
             Spacer()
 
-            Button {
-                store.manualAdvance()
-            } label: {
+            Button { store.manualAdvance() } label: {
                 Label("Next", systemImage: "chevron.right")
             }
             .buttonStyle(.borderedProminent)

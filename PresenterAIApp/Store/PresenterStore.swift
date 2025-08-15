@@ -10,6 +10,10 @@ final class PresenterStore: ObservableObject {
     @Published var micRunning: Bool = false
     @Published var lastError: String?
 
+    // Warm-up overlay
+    @Published var warmingUp: Bool = false
+    let warmupSec: Double = 2.0   // ⬅️ longer cooldown to match engine
+
     var hasSlides: Bool { !deck.slides.isEmpty }
     var currentSlide: Slide? { deck.slides[safe: currentIndex] }
     var nextSlide: Slide? { deck.slides[safe: currentIndex + 1] }
@@ -43,7 +47,6 @@ final class PresenterStore: ObservableObject {
             self.lastError = "Missing Whisper model. Add ggml-*.bin and *-encoder.mlmodelc under a blue 'Models' folder."
         }
 
-        // Build transcript and hints from ASR
         self.asr.onPartial = { text in
             TranscriptBuffer.shared.push(text: text)
         }
@@ -91,10 +94,25 @@ final class PresenterStore: ObservableObject {
 
     // MARK: Mic
     func startMic() {
-        do { try asr.start(); micRunning = true }
-        catch { lastError = error.localizedDescription; micRunning = false }
+        do {
+            try asr.start()
+            micRunning = true
+            warmingUp = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + warmupSec) { [weak self] in
+                self?.warmingUp = false
+            }
+        } catch {
+            lastError = error.localizedDescription
+            micRunning = false
+            warmingUp = false
+        }
     }
-    func stopMic() { asr.stop(); micRunning = false }
+
+    func stopMic() {
+        asr.stop()
+        micRunning = false
+        warmingUp = false
+    }
 
     // MARK: Hints from context/slide
     func noteFinalChunk(_ text: String) {
@@ -125,7 +143,6 @@ final class PresenterStore: ObservableObject {
             .sink { [weak self] _ in self?.processWindow() }
             .store(in: &cancellables)
 
-        // When slide changes, refresh hints
         $currentIndex
             .removeDuplicates()
             .sink { [weak self] _ in self?.refreshHintsForCurrentSlide() }
