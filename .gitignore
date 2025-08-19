@@ -1,0 +1,73 @@
+//
+//  .gitignore
+//  PresenterAIApp
+//
+//  Created by Nikola Andreev on 19.08.25.
+//
+
+
+# ------------ Xcode / iOS ------------
+.DS_Store
+build/
+DerivedData/
+*.xcuserstate
+*.xcscmblueprint
+*.xccheckout
+*.moved-aside
+*.xcworkspace/xcuserdata/
+*.xcworkspace/xcshareddata/WorkspaceSettings.xcsettings
+*.xcuserdata/
+*.xcbkptlist
+
+# Swift Package Manager
+.swiftpm/
+.build/
+Packages/
+
+# CocoaPods / Carthage (if used)
+Pods/
+Carthage/Build/
+
+# Fastlane
+fastlane/report.xml
+fastlane/Preview.html
+fastlane/screenshots
+fastlane/test_output
+fastlane/readme.md
+
+# Artifacts
+*.ipa
+*.dSYM
+*.dSYM.zip
+
+# Secrets (adjust to your project)
+*.env
+Secrets.plist
+
+# ------------ Whisper / Model blobs ------------
+# Keep the Models/ folder in Git, but ignore heavy binaries inside it.
+Models/*.bin
+Models/*-encoder.mlmodelc/**
+Models/*.mlmodelc/**
+Models/*.gguf
+Models/*.ggml
+Models/*.pt
+Models/*.onnx
+Models/*.tflite
+Models/*.zip
+
+# If you sometimes place models under Resources/Models/
+Resources/Models/*.bin
+Resources/Models/*-encoder.mlmodelc/**
+Resources/Models/*.mlmodelc/**
+Resources/Models/*.gguf
+Resources/Models/*.ggml
+
+# Also ignore ggml/gguf anywhere as a safety net
+ggml-*.bin
+ggml-*.gguf
+*.gguf
+*.ggml
+
+# Optional: local recordings/debug audio
+Recordings/

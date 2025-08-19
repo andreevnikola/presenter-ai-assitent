@@ -7,10 +7,12 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		93AB7BB52E5517C000ABAB44 /* .gitignore in Resources */ = {isa = PBXBuildFile; fileRef = 93AB7BB42E5517B800ABAB44 /* .gitignore */; };
 		93CFD4522E4E82B700E27952 /* SwiftWhisper in Frameworks */ = {isa = PBXBuildFile; productRef = 93CFD4512E4E82B700E27952 /* SwiftWhisper */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		93AB7BB42E5517B800ABAB44 /* .gitignore */ = {isa = PBXFileReference; lastKnownFileType = text; path = .gitignore; sourceTree = "<group>"; };
 		93CFD4592E4E848400E27952 /* PresenterAIApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PresenterAIApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -50,6 +52,7 @@
 		93CFD3F42E4DFE1C00E27952 = {
 			isa = PBXGroup;
 			children = (
+				93AB7BB42E5517B800ABAB44 /* .gitignore */,
 				93CFD3FF2E4DFE1C00E27952 /* PresenterAIApp */,
 				93CFD4592E4E848400E27952 /* PresenterAIApp.app */,
 			);
@@ -123,6 +126,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				93AB7BB52E5517C000ABAB44 /* .gitignore in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
